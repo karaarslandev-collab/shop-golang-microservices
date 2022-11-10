@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"github.com/go-playground/validator"
 	"github.com/labstack/echo/v4"
+	"github.com/meysamhadeli/shop-golang-microservices/internal/pkg/gorm_postgres"
 	"github.com/meysamhadeli/shop-golang-microservices/internal/pkg/grpc"
 	"github.com/meysamhadeli/shop-golang-microservices/internal/pkg/http_client"
 	"github.com/meysamhadeli/shop-golang-microservices/internal/pkg/logger"
+	open_telemetry "github.com/meysamhadeli/shop-golang-microservices/internal/pkg/open-telemetry"
 	"github.com/meysamhadeli/shop-golang-microservices/internal/pkg/rabbitmq"
 	"github.com/meysamhadeli/shop-golang-microservices/internal/services/product-service/config"
 	consumers2 "github.com/meysamhadeli/shop-golang-microservices/internal/services/product-service/product/consumers"
@@ -17,10 +19,6 @@ import (
 	"github.com/meysamhadeli/shop-golang-microservices/internal/services/product-service/shared"
 	"net/http"
 )
-
-type CatalogsServiceConfigurator interface {
-	ConfigureProductsModule() error
-}
 
 type infrastructureConfigurator struct {
 	Log  logger.ILogger
@@ -46,16 +44,24 @@ func (ic *infrastructureConfigurator) ConfigInfrastructures(ctx context.Context)
 		_ = identityGrpcClient.Close()
 	})
 
-	gorm, err := ic.configGorm()
+	gorm, err := gorm_postgres.NewGorm(ic.Cfg.GormPostgres)
+
 	if err != nil {
 		return err, nil
 	}
 	infrastructure.Gorm = gorm
 
-	tp, err := ic.configOpenTelemetry(ctx)
+	err = migrateProducts(gorm)
 	if err != nil {
 		return err, nil
 	}
+
+	tp, err := open_telemetry.TracerProvider(ctx, ic.Cfg.Jaeger, ic.Log)
+	if err != nil {
+		ic.Log.Fatal(err)
+		return err, nil
+	}
+
 	infrastructure.JaegerTracer = tp.Tracer(ic.Cfg.Jaeger.TracerName)
 
 	ic.Log.Infof("%s is running", config.GetMicroserviceName(ic.Cfg.ServiceName))
@@ -98,9 +104,9 @@ func (ic *infrastructureConfigurator) ConfigInfrastructures(ctx context.Context)
 	httpClient := http_client.NewHttpClient()
 	infrastructure.HttpClient = httpClient
 
-	ic.configSwagger()
+	configSwagger(ic.Echo)
 
-	ic.configMiddlewares(ic.Cfg.Jaeger)
+	configMiddlewares(ic.Echo, ic.Cfg.Jaeger)
 	if err != nil {
 		return err, nil
 	}
